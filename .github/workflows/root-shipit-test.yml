@@ -43,10 +43,12 @@ jobs:
           (cd "$WORK/serve" && exec python3 -m http.server 8765 --bind 127.0.0.1) > "$WORK/results/server.log" 2>&1 &
           sleep 1
           status=0
-          for variant in stock patched; do
-            for mode in plain ls-restart; do
-              echo "::group::$variant $mode"
-              ci/root-shipit/scenario.sh "$variant" "$mode" || status=1
+          # Plain passes first: a launchservicesd restart outlives its pass.
+          for pass in "plain plain" "ls-restart ls-restart" "plain launched-after-restart"; do
+            set -- $pass
+            for variant in stock patched; do
+              echo "::group::$variant $2"
+              ci/root-shipit/scenario.sh "$variant" "$1" "$2" || status=1
               echo "::endgroup::"
             done
           done

@@ -1,5 +1,5 @@
 #!/bin/bash
-# scenario.sh <stock|patched> <plain|ls-restart>
+# scenario.sh <stock|patched> <plain|ls-restart> [label]
 #
 # Installs the 1.0.0 test app into /Applications owned by root, so Squirrel
 # submits ShipIt as a root job in the system launchd domain. Launches the app in
@@ -9,12 +9,15 @@
 # ls-restart restarts launchservicesd once the app is up, so Launch Services no
 # longer lists the running app when ShipIt asks about it.
 #
+# label names the pass in the results (defaults to the mode), for a plain pass
+# that runs after launchservicesd has already been restarted.
+#
 # Appends one markdown table row to $WORK/results/rows.md. Exits non-zero only
 # when the scenario could not be carried out (no update staged).
 set -u
-VARIANT=$1 MODE=$2
+VARIANT=$1 MODE=$2 LABEL_NAME=${3:-$2}
 WORK=${WORK:-/tmp/sqtest}
-OUT=$WORK/results/$VARIANT-$MODE
+OUT=$WORK/results/$VARIANT-$LABEL_NAME
 BID=com.slack.squirrelpidtest
 APP=/Applications/SquirrelPidTest.app
 EXE=$APP/Contents/MacOS/Electron
@@ -31,10 +34,24 @@ shipit_log() { sudo cat "$SHIPIT_DIR/ShipIt_stderr.log" 2>/dev/null | grep -v 'U
 matches() { awk '/^probe /{n++} n==1 && /matches target.*YES/{c++} END{print c+0}' "$1"; }
 probe_user() { "$WORK/lsprobe" "$BID" "file://$APP/" > "$1" 2>&1; }
 probe_system() {
-  sudo rm -f /tmp/lsprobe.out; sudo launchctl remove com.slack.lsprobe 2>/dev/null
-  sudo launchctl submit -l com.slack.lsprobe -o /tmp/lsprobe.out -e /tmp/lsprobe.out -- "$WORK/lsprobe" "$BID" "file://$APP/"
+  local plist=/Library/LaunchDaemons/com.slack.lsprobe.plist
+  sudo launchctl bootout system/com.slack.lsprobe 2>/dev/null
+  sudo rm -f /tmp/lsprobe.out
+  sudo tee "$plist" >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.slack.lsprobe</string>
+  <key>ProgramArguments</key><array><string>$WORK/lsprobe</string><string>$BID</string><string>file://$APP/</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/tmp/lsprobe.out</string>
+  <key>StandardErrorPath</key><string>/tmp/lsprobe.out</string>
+</dict></plist>
+PLIST
+  sudo launchctl bootstrap system "$plist"
   sleep 3
-  sudo launchctl remove com.slack.lsprobe 2>/dev/null
+  sudo launchctl bootout system/com.slack.lsprobe 2>/dev/null
+  sudo rm -f "$plist"
   sudo cat /tmp/lsprobe.out > "$1" 2>&1
 }
 
@@ -71,6 +88,7 @@ probe_user "$OUT/lsprobe-user.txt"; probe_system "$OUT/lsprobe-system.txt"
 echo "--- as $ME"; cat "$OUT/lsprobe-user.txt"
 echo "--- as root in the system launchd domain"; cat "$OUT/lsprobe-system.txt"
 LS_USER=$(matches "$OUT/lsprobe-user.txt") LS_SYSTEM=$(matches "$OUT/lsprobe-system.txt")
+grep -q '^probe uid=0 ' "$OUT/lsprobe-system.txt" || LS_SYSTEM="probe failed"
 
 echo "### ShipIt job"
 sudo launchctl print "system/$LABEL" 2>/dev/null | grep -E 'state =|pid =|program =|domain =' | head -5
@@ -106,5 +124,5 @@ sudo launchctl bootout "system/$LABEL" 2>/dev/null
 VERDICT="waited for quit"
 [ "$V_RUNNING" = 2.0.0 ] && VERDICT="**installed under the running app**"
 [ "$STAGED" = no ] && VERDICT="update not staged"
-echo "| $VARIANT | $MODE | $LS_USER | $LS_SYSTEM | $SHIPIT_USER | $WAITED | $V_RUNNING | $V_QUIT | $VERDICT |" >> "$WORK/results/rows.md"
+echo "| $VARIANT | $LABEL_NAME | $LS_USER | $LS_SYSTEM | $SHIPIT_USER | $WAITED | $V_RUNNING | $V_QUIT | $VERDICT |" >> "$WORK/results/rows.md"
 [ "$STAGED" = yes ]
