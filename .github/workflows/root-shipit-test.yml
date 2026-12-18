@@ -1,0 +1,68 @@
+name: Root ShipIt on macOS 26
+
+# Runs the test app's update with ShipIt as a root job in the system launchd
+# domain, with the Squirrel.framework that ships in Electron and with this
+# fork's, and reports whether ShipIt installed while the app was still running.
+# Test-only: lives on test/root-shipit-* branches.
+
+on:
+  push:
+    branches:
+      - 'test/root-shipit-**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  root-shipit:
+    name: Root ShipIt (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      WORK: /tmp/sqtest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Runner
+        run: |
+          sw_vers
+          uname -m
+          id
+          echo "console user: $(stat -f %Su /dev/console)"
+          launchctl managername
+          echo "## macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the test apps
+        run: ci/root-shipit/build.sh
+
+      - name: Run the scenarios
+        run: |
+          mkdir -p "$WORK/results"
+          (cd "$WORK/serve" && exec python3 -m http.server 8765 --bind 127.0.0.1) > "$WORK/results/server.log" 2>&1 &
+          sleep 1
+          status=0
+          for variant in stock patched; do
+            for mode in plain ls-restart; do
+              echo "::group::$variant $mode"
+              ci/root-shipit/scenario.sh "$variant" "$mode" || status=1
+              echo "::endgroup::"
+            done
+          done
+          {
+            echo
+            echo "| Squirrel | Launch | LS matches (user) | LS matches (system domain) | ShipIt user | ShipIt logged a wait | On disk after 45 s running | On disk after quit | Result |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            cat "$WORK/results/rows.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$WORK/results/rows.md"
+          exit $status
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: root-shipit-results
+          path: /tmp/sqtest/results
+          if-no-files-found: warn
